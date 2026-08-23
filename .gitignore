@@ -1,0 +1,12 @@
+# Build output
+/truyenc-crawler
+/truyenc-crawler.exe
+
+# Cached pages, dumped pages, and exported books
+/.cache/
+/.dump/
+*.pdf
+
+# Browser cookie exports, which are credentials
+cookies.txt
+*.cookies
