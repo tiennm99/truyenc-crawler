@@ -22,8 +22,12 @@ import (
 // It exists because the parts most likely to break are the joins between
 // counting, fetching, extraction and rendering rather than any one of them
 // alone.
-func fixtureSite(t *testing.T, chapters int) *httptest.Server {
+func fixtureSite(t *testing.T, chapters int, absent ...int) *httptest.Server {
 	t.Helper()
+	gone := make(map[int]bool, len(absent))
+	for _, n := range absent {
+		gone[n] = true
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/truyen/vi-du", func(w http.ResponseWriter, r *http.Request) {
@@ -41,7 +45,9 @@ func fixtureSite(t *testing.T, chapters int) *httptest.Server {
 	})
 	mux.HandleFunc("/truyen/vi-du/", func(w http.ResponseWriter, r *http.Request) {
 		n, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/truyen/vi-du/chuong-"))
-		if err != nil || n < 1 || n > chapters {
+		// A number the site does not have answers 404 forever, exactly as a
+		// chapter withdrawn after publication does.
+		if err != nil || n < 1 || n > chapters || gone[n] {
 			http.NotFound(w, r)
 			return
 		}
@@ -176,5 +182,45 @@ func TestExportCachesPages(t *testing.T) {
 	// The novel page plus three chapters, each under its own name.
 	if len(entries) < 4 {
 		t.Errorf("cached %d pages, want at least 4", len(entries))
+	}
+}
+
+// The site's chapter numbering has holes. A number it does not have is skipped
+// and counted rather than failing the export, which would otherwise make a full
+// book impossible to fetch.
+func TestExportSkipsChaptersTheSiteDoesNotHave(t *testing.T) {
+	srv := fixtureSite(t, 5, 3)
+
+	result, err := Export(context.Background(), Request{
+		NovelURL: srv.URL + "/truyen/vi-du",
+		OutDir:   t.TempDir(),
+		NoDelay:  true,
+		NoCache:  true,
+	})
+	if err != nil {
+		t.Fatalf("Export() error = %v, want the missing chapter skipped", err)
+	}
+	if result.Chapters != 4 {
+		t.Errorf("Chapters = %d, want 4", result.Chapters)
+	}
+	if result.Skipped != 1 {
+		t.Errorf("Skipped = %d, want 1", result.Skipped)
+	}
+	if !strings.Contains(result.Summary(), "1 chapter numbers the site does not have") {
+		t.Errorf("Summary() = %q, want it to mention the gap", result.Summary())
+	}
+}
+
+// A book whose every number is absent is a broken crawl, not a book of gaps.
+func TestExportFailsWhenEveryChapterIsAbsent(t *testing.T) {
+	srv := fixtureSite(t, 3, 1, 2, 3)
+
+	if _, err := Export(context.Background(), Request{
+		NovelURL: srv.URL + "/truyen/vi-du",
+		OutDir:   t.TempDir(),
+		NoDelay:  true,
+		NoCache:  true,
+	}); err == nil {
+		t.Error("Export() = nil error, want a failure when no chapter could be fetched")
 	}
 }

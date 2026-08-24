@@ -53,8 +53,8 @@ The PDF is named after the novel unless you pass `-out`.
 
 ## How it works
 
-1. Fetch the novel page and read its title and chapter count from the page's JSON-LD.
-2. Build every chapter URL from that count.
+1. Fetch the novel page and read its title and highest chapter number from the page's JSON-LD.
+2. Build every chapter URL up to that number, skipping the ones the site does not have.
 3. Fetch the chapters concurrently, taking each one's title and body from its own page.
 4. Render one PDF, each chapter starting on a new page.
 
@@ -67,9 +67,20 @@ anchors for a two-thousand-chapter book — so collecting links yields almost no
 What the HTML does carry is schema.org JSON-LD, and that is where the useful facts are: a
 `book-jsonld` block naming the novel and reporting `numberOfPages`.
 
-Chapter URLs are `/truyen/<slug>/chuong-<n>` for every `n` in `1..numberOfPages`, with no
-gaps — verified by probing across the range, where `chuong-2097` answers and `chuong-2098` is
-a 404. So the whole book is addressable from a single request, and the count is the list.
+Chapter URLs are `/truyen/<slug>/chuong-<n>`, and `numberOfPages` is the **highest chapter
+number** rather than a count of chapters. So the whole book is addressable from one request:
+walk `n` from 1 to that number.
+
+The numbering has occasional holes. A chapter withdrawn after publication leaves its number
+answering `404` forever — `chuong-1608` of the novel above is one, sitting between two
+chapters that both load fine — and the site never repairs the gap, so the preceding chapter's
+own "next" link still points at the missing number.
+
+A `404` on a chapter is therefore treated as a fact about the book, not a failure: that number
+is skipped, and the skipped numbers are named in a warning and counted in the summary. Every
+other failure still aborts the run, so a blocked address or a changed page shape cannot
+quietly truncate a book. If *every* number is absent the run fails too, since a renamed URL
+scheme would otherwise look like a book of pure gaps.
 
 If the JSON-LD block is ever missing, the crawler falls back to the chapter links the page
 does carry, which yields a short book rather than no book.
@@ -114,9 +125,10 @@ go test ./...
 ```
 
 Tests run against synthetic fixtures — no network access, and nothing from the real site. The
-fixture site is shaped like truyenc.net: a landing page that states its chapter count while
-linking only two chapters, and chapter pages with a `.reader-content` body, a JSON-LD title
-that the body then repeats, and chrome that must not reach the PDF.
+fixture site is shaped like truyenc.net: a landing page that states its highest chapter number
+while linking only two chapters, and chapter pages with a `.reader-content` body, a JSON-LD
+title that the body then repeats, and chrome that must not reach the PDF. It can also be given
+missing chapter numbers, to cover the gaps the real site has.
 
 The fixtures encode the site's shape as observed, so treat the first real run as the actual
 test: use `-limit 3` and read the PDF before fetching a whole book.

@@ -2,10 +2,14 @@ package truyenc
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -59,10 +63,17 @@ func (c *Crawler) Novel(ctx context.Context, novelURL string) (*Novel, error) {
 }
 
 // Chapters fetches every chapter concurrently and returns them in reading
-// order. Any chapter that cannot be fetched or parsed fails the whole run
-// rather than yielding a book with a hole in it.
+// order.
+//
+// A chapter the site does not have is skipped: the chapter list is built by
+// counting to the highest chapter number, and a number withdrawn after
+// publication answers 404 forever, so failing the run on it would make a full
+// export impossible. Every other failure still fails the whole run rather than
+// yielding a book with an unexplained hole in it — only a chapter proven absent
+// is dropped, and the numbers dropped are reported.
 func (c *Crawler) Chapters(ctx context.Context, novel *Novel) ([]*Chapter, error) {
 	chapters := make([]*Chapter, len(novel.Chapters))
+	var missing []int
 
 	workers := c.Workers
 	if workers < 1 {
@@ -80,6 +91,12 @@ func (c *Crawler) Chapters(ctx context.Context, novel *Novel) ([]*Chapter, error
 		group.Go(func() error {
 			page, err := c.page(groupCtx, ref.URL)
 			if err != nil {
+				if errors.Is(err, ErrNotFound) {
+					mu.Lock()
+					missing = append(missing, ref.Number)
+					mu.Unlock()
+					return nil
+				}
 				return err
 			}
 			chapter, err := ParseChapter(page, ref, c.Content)
@@ -100,12 +117,51 @@ func (c *Crawler) Chapters(ctx context.Context, novel *Novel) ([]*Chapter, error
 	if err := group.Wait(); err != nil {
 		return nil, err
 	}
-	return chapters, nil
+
+	// Drop the gaps, keeping reading order.
+	found := chapters[:0]
+	for _, ch := range chapters {
+		if ch != nil {
+			found = append(found, ch)
+		}
+	}
+	if len(missing) > 0 {
+		sort.Ints(missing)
+		c.logf("warning: skipped %d chapter(s) the site does not have: %s",
+			len(missing), formatNumbers(missing))
+	}
+	// Every chapter missing is not a book with gaps, it is a broken crawl —
+	// a renamed URL scheme would look exactly like this.
+	if len(found) == 0 {
+		return nil, fmt.Errorf("none of the %d chapters could be fetched", len(novel.Chapters))
+	}
+	return found, nil
+}
+
+// formatNumbers renders chapter numbers for a log line, abbreviating a long
+// list so one pathological run cannot bury the rest of the output.
+func formatNumbers(nums []int) string {
+	const maxShown = 20
+	shown := nums
+	suffix := ""
+	if len(shown) > maxShown {
+		shown, suffix = shown[:maxShown], fmt.Sprintf(" and %d more", len(nums)-maxShown)
+	}
+	parts := make([]string, 0, len(shown))
+	for _, n := range shown {
+		parts = append(parts, strconv.Itoa(n))
+	}
+	return strings.Join(parts, ", ") + suffix
 }
 
 // page returns a page from the cache when available, otherwise fetches and
 // caches it.
 func (c *Crawler) page(ctx context.Context, pageURL string) ([]byte, error) {
+	// Checked before the cache, so a cancelled crawl stops here instead of
+	// racing on through the remaining chapters serving them from disk.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if path := c.filePath(c.CacheDir, pageURL); path != "" {
 		if body, err := os.ReadFile(path); err == nil && len(body) > 0 {
 			return body, nil

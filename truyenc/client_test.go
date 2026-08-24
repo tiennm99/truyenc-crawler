@@ -2,6 +2,7 @@ package truyenc
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -94,5 +95,36 @@ func TestGetDoesNotRetryForbidden(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&hits); got != 1 {
 		t.Errorf("made %d requests, want 1", got)
+	}
+}
+
+// A 404 has to be identifiable, because the site's chapter numbering has holes
+// and a missing chapter is not a failed crawl.
+func TestGetReportsNotFound(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	_, err := NewClient(ClientOptions{}).Get(context.Background(), srv.URL)
+	if !errors.Is(err, ErrNotFound) {
+		t.Errorf("Get() error = %v, want it to match ErrNotFound", err)
+	}
+}
+
+// Other refusals must not be mistaken for a missing chapter: a 403 means the
+// address is blocked, and skipping it would silently truncate the book.
+func TestGetDoesNotReportForbiddenAsNotFound(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+
+	_, err := NewClient(ClientOptions{}).Get(context.Background(), srv.URL)
+	if err == nil {
+		t.Fatal("Get() = nil error, want a failure")
+	}
+	if errors.Is(err, ErrNotFound) {
+		t.Errorf("Get() error = %v, want it NOT to match ErrNotFound", err)
 	}
 }

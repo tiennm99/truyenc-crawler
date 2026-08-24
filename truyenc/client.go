@@ -22,6 +22,15 @@ const DefaultUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 // maxPageSize caps how much of a response is buffered.
 const maxPageSize = 8 << 20
 
+// ErrNotFound reports that a page does not exist.
+//
+// The site's chapter numbering has holes: a chapter withdrawn after publication
+// leaves its number unused, and even the neighbouring chapter's own "next" link
+// still points at it. A 404 on one chapter is therefore a fact about the book
+// rather than a failed crawl, and callers need to tell it apart from every other
+// failure.
+var ErrNotFound = errors.New("not found")
+
 // statusError reports an unexpected HTTP status so Get can decide whether
 // retrying is worthwhile.
 type statusError struct {
@@ -30,6 +39,12 @@ type statusError struct {
 }
 
 func (e *statusError) Error() string { return "unexpected status " + e.status }
+
+// Is reports a 404 as ErrNotFound, so callers can match it with errors.Is
+// without the retry logic below losing track of the status code.
+func (e *statusError) Is(target error) bool {
+	return target == ErrNotFound && e.code == http.StatusNotFound
+}
 
 // retryable is true for transient failures. A 404 or 403 will not fix itself,
 // so those fail immediately instead of burning the retry budget.
