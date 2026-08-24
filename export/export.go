@@ -49,20 +49,8 @@ type Request struct {
 	Workers int
 	Retries int
 
-	// UserAgent overrides the browser identity sent with every request. It
-	// must match the browser that produced Cookie: Cloudflare binds its
-	// clearance cookie to the exact User-Agent that solved the challenge.
-	UserAgent string
-
-	// Cookie is a raw Cookie header lent from a browser session that has
-	// already passed the site's JavaScript challenge. CookieFile reads the
-	// same thing from disk, in either raw or Netscape cookies.txt form, and
-	// is ignored when Cookie is set.
-	Cookie     string
-	CookieFile string
-
-	// Content optionally names the chapter body element. Left empty, the body
-	// is located by scoring the page.
+	// Content optionally names the chapter body element, overriding the class
+	// the site normally uses.
 	Content truyenc.ContentSelector
 
 	// DumpDir, when set, saves every fetched page there for inspection.
@@ -112,16 +100,10 @@ func Export(ctx context.Context, req Request) (*Result, error) {
 		return nil, err
 	}
 
-	cookie, err := req.resolveCookie()
-	if err != nil {
-		return nil, err
-	}
 	crawler := &truyenc.Crawler{
 		Client: truyenc.NewClient(truyenc.ClientOptions{
-			UserAgent: req.UserAgent,
-			Cookie:    cookie,
-			Delay:     req.Delay,
-			Retries:   req.Retries,
+			Delay:   req.Delay,
+			Retries: req.Retries,
 		}),
 		CacheDir: req.CacheDir,
 		DumpDir:  req.DumpDir,
@@ -180,18 +162,6 @@ func Export(ctx context.Context, req Request) (*Result, error) {
 		FontName:  font.Name,
 		Page:      page,
 	}, nil
-}
-
-// resolveCookie returns the Cookie header to send, reading CookieFile only when
-// Cookie was not given directly.
-func (r *Request) resolveCookie() (string, error) {
-	if r.Cookie != "" {
-		return r.Cookie, nil
-	}
-	if r.CookieFile == "" {
-		return "", nil
-	}
-	return truyenc.LoadCookieFile(r.CookieFile)
 }
 
 func (r *Request) applyDefaults() {

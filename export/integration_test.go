@@ -7,64 +7,65 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/tiennm99dev/truyenc-crawler/truyenc"
 )
 
-// fixtureSite serves a small novel laid out the way these sites are: a
-// paginated, newest-first chapter list, and chapter pages whose body is partly
-// supplied by CSS.
+// fixtureSite serves a small novel laid out the way truyenc.net is: a landing
+// page that states the chapter count in its JSON-LD while linking only the first
+// and newest chapters, and chapter pages whose body is a .reader-content block
+// wrapped in reader chrome.
 //
-// It exists because the real site is behind a JavaScript challenge and cannot
-// be reached from a test, and because the parts most likely to break are the
-// joins between fetching, pagination, ordering and rendering rather than any one
-// of them alone.
+// It exists because the parts most likely to break are the joins between
+// counting, fetching, extraction and rendering rather than any one of them
+// alone.
 func fixtureSite(t *testing.T, chapters int) *httptest.Server {
 	t.Helper()
-	const perPage = 3
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/truyen/vi-du", func(w http.ResponseWriter, r *http.Request) {
-		page := 1
-		if p := r.URL.Query().Get("page"); p == "2" {
-			page = 2
-		}
-
-		var list, pager strings.Builder
-		// Newest first, as the site presents it.
-		for n := chapters - (page-1)*perPage; n > chapters-page*perPage && n >= 1; n-- {
-			fmt.Fprintf(&list, `<li><a href="/truyen/vi-du/chuong-%d">Chương %d</a></li>`, n, n)
-		}
-		for p := 1; p <= (chapters+perPage-1)/perPage; p++ {
-			fmt.Fprintf(&pager, `<a href="/truyen/vi-du?page=%d">%d</a>`, p, p)
-		}
-
-		fmt.Fprintf(w, `<html><head><title>Ví Dụ - TruyenC</title></head><body>
-		<nav class="breadcrumb"><a href="/">Trang chủ</a></nav>
+		// Only two chapters are linked, so a crawler that reads anchors instead
+		// of the stated count exports two chapters and fails the test.
+		fmt.Fprintf(w, `<html><head><title>Ví Dụ - TruyenC</title>
+		<script type="application/ld+json" id="book-jsonld">
+		{"@type":"Book","name":"Ví Dụ","numberOfPages":"%d"}
+		</script></head><body>
+		<nav><a href="/">Trang chủ</a></nav>
 		<h1>Ví Dụ</h1>
-		<div class="list-chapter"><ul>%s</ul></div>
-		<div class="pagination">%s</div></body></html>`, list.String(), pager.String())
+		<a href="/truyen/vi-du/chuong-1">Chương 1</a>
+		<a href="/truyen/vi-du/chuong-%d">Chương %d</a>
+		</body></html>`, chapters, chapters, chapters)
 	})
 	mux.HandleFunc("/truyen/vi-du/", func(w http.ResponseWriter, r *http.Request) {
-		label := strings.TrimPrefix(r.URL.Path, "/truyen/vi-du/")
-		fmt.Fprintf(w, `<html><head><style>.wx:before{content:"m\1ED9t"}</style></head><body>
-		<nav class="chapter-nav"><a href="/truyen/vi-du">Mục lục</a></nav>
-		<div class="wrap"><h2>%s</h2>
-		<div class="ads">Quảng cáo xin mời bạn đọc ghé xem những truyện khác của trang</div>
-		<div class="noi-dung">
-		  <p>Đoạn <span class="wx"></span> của %s, viết ra để kiểm tra đường đi của dữ liệu.</p>
-		  <p>Đoạn hai của %s, dài vừa đủ để khối nội dung này thắng điểm khi chấm.</p>
-		  <p>Đoạn ba của %s, cũng dài vừa đủ để cộng thêm vào điểm của khối trên.</p>
-		</div></div></body></html>`, label, label, label, label)
+		n, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/truyen/vi-du/chuong-"))
+		if err != nil || n < 1 || n > chapters {
+			http.NotFound(w, r)
+			return
+		}
+		// The body repeats its own title, and carries a button and a Next.js
+		// streaming template that must not reach the PDF.
+		fmt.Fprintf(w, `<html><head>
+		<script type="application/ld+json" id="chapter-jsonld">
+		{"@type":"Article","headline":"Chương %d: Thử nghiệm"}
+		</script></head><body>
+		<nav><a href="/truyen/vi-du">Mục lục</a></nav>
+		<div class="reader-content prose prose-lg max-w-none">
+		  <p>Chương %d: Thử nghiệm</p>
+		  <p>Đoạn văn thứ nhất của chương %d, viết ra để kiểm tra đường đi của dữ liệu.</p>
+		  <p>Đoạn văn thứ hai của chương %d, dài vừa đủ để đếm được số từ.</p>
+		  <button>Chương sau</button>
+		  <template><p>Khối chờ của trình duyệt</p></template>
+		</div></body></html>`, n, n, n, n)
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv
 }
 
-// The whole pipeline: fetch, paginate, order, extract, render.
+// The whole pipeline: count, fetch, extract, render.
 func TestExportEndToEnd(t *testing.T) {
 	srv := fixtureSite(t, 6)
 	dir := t.TempDir()
@@ -74,16 +75,15 @@ func TestExportEndToEnd(t *testing.T) {
 		OutDir:   dir,
 		NoDelay:  true,
 		NoCache:  true,
-		Content:  contentSelectorForFixture(),
 	})
 	if err != nil {
 		t.Fatalf("Export() error = %v", err)
 	}
 
 	if result.Title != "Ví Dụ" {
-		t.Errorf("Title = %q", result.Title)
+		t.Errorf("Title = %q, want %q", result.Title, "Ví Dụ")
 	}
-	// Six chapters across two list pages: the pagination has to be followed.
+	// The page links two chapters but states six: the count has to win.
 	if result.Chapters != 6 {
 		t.Errorf("Chapters = %d, want 6", result.Chapters)
 	}
@@ -103,8 +103,8 @@ func TestExportEndToEnd(t *testing.T) {
 	}
 }
 
-// Scoring has to find the body on its own, since that is how the crawler runs
-// against the real site.
+// The body is found by the site's own class, with no selector supplied, which is
+// how the crawler runs against the real site.
 func TestExportFindsChapterBodyWithoutASelector(t *testing.T) {
 	srv := fixtureSite(t, 3)
 
@@ -120,10 +120,37 @@ func TestExportFindsChapterBodyWithoutASelector(t *testing.T) {
 	if result.Chapters != 3 {
 		t.Errorf("Chapters = %d, want 3", result.Chapters)
 	}
-	// Three paragraphs a chapter, and the CSS-injected word among them; the ad
-	// block and the navigation must not be in the count.
+	// Two prose paragraphs a chapter. The repeated title, the button and the
+	// streaming template must not be in the count.
 	if result.Words < 30 {
 		t.Errorf("Words = %d, too few for three chapters", result.Words)
+	}
+}
+
+// An explicit selector overrides the site's class, which is the escape hatch if
+// the site ever renames it.
+func TestExportHonoursContentSelectorOverride(t *testing.T) {
+	srv := fixtureSite(t, 2)
+
+	if _, err := Export(context.Background(), Request{
+		NovelURL: srv.URL + "/truyen/vi-du",
+		OutDir:   t.TempDir(),
+		NoDelay:  true,
+		NoCache:  true,
+		Content:  truyenc.ContentSelector{Class: "prose"},
+	}); err != nil {
+		t.Fatalf("Export() with an override error = %v", err)
+	}
+
+	_, err := Export(context.Background(), Request{
+		NovelURL: srv.URL + "/truyen/vi-du",
+		OutDir:   t.TempDir(),
+		NoDelay:  true,
+		NoCache:  true,
+		Content:  truyenc.ContentSelector{Class: "khong-ton-tai"},
+	})
+	if err == nil {
+		t.Error("Export() with an unmatched selector succeeded, want an error")
 	}
 }
 
@@ -146,15 +173,8 @@ func TestExportCachesPages(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read cache: %v", err)
 	}
-	// The novel page plus three chapters. A shared cache entry for the list
-	// pages would show up here as a missing file.
+	// The novel page plus three chapters, each under its own name.
 	if len(entries) < 4 {
 		t.Errorf("cached %d pages, want at least 4", len(entries))
 	}
-}
-
-// contentSelectorForFixture names the fixture's body block, exercising the
-// override path alongside the scoring one.
-func contentSelectorForFixture() truyenc.ContentSelector {
-	return truyenc.ContentSelector{Class: "noi-dung"}
 }

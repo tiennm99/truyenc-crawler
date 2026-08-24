@@ -2,8 +2,6 @@ package truyenc
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -13,13 +11,6 @@ import (
 
 	"golang.org/x/sync/errgroup"
 )
-
-// maxListPages bounds how many chapter-list pages one novel may have. It is a
-// runaway guard, not a real limit: pagination links are followed only while they
-// keep yielding pages that were not already seen, so a correct site stops well
-// inside it. It exists so a self-referential or cyclic pager cannot fetch
-// forever.
-const maxListPages = 200
 
 // Crawler fetches a novel and its chapters.
 type Crawler struct {
@@ -35,8 +26,8 @@ type Crawler struct {
 	// inspected when extraction picks the wrong block.
 	DumpDir string
 
-	// Content optionally names the chapter body element, skipping the scoring
-	// that otherwise locates it.
+	// Content optionally names the chapter body element, overriding the class
+	// the site normally uses.
 	Content ContentSelector
 
 	// Workers bounds concurrent fetches. The client's delay still caps the
@@ -53,8 +44,7 @@ func (c *Crawler) logf(format string, args ...any) {
 	}
 }
 
-// Novel fetches a novel landing page and resolves its full chapter list,
-// following the pagination of the chapter list when there is any.
+// Novel fetches a novel landing page and resolves its chapter list.
 func (c *Crawler) Novel(ctx context.Context, novelURL string) (*Novel, error) {
 	page, err := c.page(ctx, novelURL)
 	if err != nil {
@@ -64,84 +54,8 @@ func (c *Crawler) Novel(ctx context.Context, novelURL string) (*Novel, error) {
 	if err != nil {
 		return nil, err
 	}
-	base, err := url.Parse(novelURL)
-	if err != nil {
-		return nil, err
-	}
-	c.logf("novel: %s (%d chapters on the first list page)", novel.Title, len(novel.Chapters))
-
-	if err := c.followListPages(ctx, novel, page, base); err != nil {
-		return nil, err
-	}
-	c.logf("chapter list resolved: %d chapters", len(novel.Chapters))
+	c.logf("novel: %s (%d chapters)", novel.Title, len(novel.Chapters))
 	return novel, nil
-}
-
-// followListPages walks the chapter list's pagination, merging each page's
-// chapters into the novel.
-//
-// Pages discovered on later pages are queued too, because these listings often
-// link only a window of page numbers around the current one rather than all of
-// them. A page that adds no new chapter is not an error: pagination links
-// sometimes point at the same content under a different URL.
-func (c *Crawler) followListPages(ctx context.Context, novel *Novel, firstPage []byte, base *url.URL) error {
-	queue, err := ChapterListPages(firstPage, base)
-	if err != nil {
-		return err
-	}
-	queued := make(map[string]bool, len(queue))
-	for _, u := range queue {
-		queued[u] = true
-	}
-
-	for i := 0; i < len(queue); i++ {
-		if i >= maxListPages {
-			c.logf("warning: stopped following the chapter list after %d pages; "+
-				"the export may be incomplete", maxListPages)
-			break
-		}
-		pageURL := queue[i]
-		body, err := c.page(ctx, pageURL)
-		if err != nil {
-			return err
-		}
-		pageBase, err := url.Parse(pageURL)
-		if err != nil {
-			return err
-		}
-
-		before := len(novel.Chapters)
-		refs, err := parseListPage(body, pageBase)
-		if err != nil {
-			return err
-		}
-		novel.Chapters = MergeChapterRefs(novel.Chapters, refs)
-		c.logf("list page %d/%d: %+d chapters (%d total)",
-			i+1, len(queue), len(novel.Chapters)-before, len(novel.Chapters))
-
-		more, err := ChapterListPages(body, base)
-		if err != nil {
-			return err
-		}
-		for _, u := range more {
-			if !queued[u] {
-				queued[u] = true
-				queue = append(queue, u)
-			}
-		}
-	}
-	return nil
-}
-
-// parseListPage reads the chapter links off one page of a paginated list.
-func parseListPage(body []byte, pageBase *url.URL) ([]ChapterRef, error) {
-	novel, err := ParseNovelPage(body, pageBase.String())
-	if err != nil {
-		// A pagination link that lands on a page with no chapters is the site's
-		// problem, not a reason to abandon a crawl that already has chapters.
-		return nil, nil
-	}
-	return novel.Chapters, nil
 }
 
 // Chapters fetches every chapter concurrently and returns them in reading
@@ -200,9 +114,6 @@ func (c *Crawler) page(ctx context.Context, pageURL string) ([]byte, error) {
 
 	body, err := c.Client.Get(ctx, pageURL)
 	if err != nil {
-		if errors.Is(err, ErrChallenge) {
-			return nil, fmt.Errorf("%w\n\n%s", err, ChallengeHelp)
-		}
 		return nil, err
 	}
 
@@ -228,9 +139,6 @@ func (c *Crawler) writeFile(dir, pageURL string, body []byte) {
 var unsafeFileChars = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 // filePath maps a page URL to a file under dir, or "" when dir is unset.
-//
-// The query string is part of the name, because paginated chapter-list pages
-// differ only there and would otherwise all collide on one cache entry.
 func (c *Crawler) filePath(dir, pageURL string) string {
 	if dir == "" {
 		return ""
@@ -239,11 +147,7 @@ func (c *Crawler) filePath(dir, pageURL string) string {
 	if err != nil {
 		return ""
 	}
-	name := strings.Trim(u.Path, "/")
-	if u.RawQuery != "" {
-		name += "_" + u.RawQuery
-	}
-	name = unsafeFileChars.ReplaceAllString(name, "_")
+	name := unsafeFileChars.ReplaceAllString(strings.Trim(u.Path, "/"), "_")
 	if name == "" {
 		return ""
 	}
@@ -260,9 +164,4 @@ func TotalWords(chapters []*Chapter) int {
 		n += ch.WordCount()
 	}
 	return n
-}
-
-// Describe renders a one-line summary of a crawl result.
-func Describe(novel *Novel, chapters []*Chapter) string {
-	return fmt.Sprintf("%s — %d chapters, %d words", novel.Title, len(chapters), TotalWords(chapters))
 }

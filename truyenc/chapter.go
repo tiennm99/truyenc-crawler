@@ -9,24 +9,28 @@ import (
 	"golang.org/x/net/html"
 )
 
+// contentClass is the class the site puts on the chapter body element.
+//
+// Its other classes are Tailwind utilities that a rebuild can change freely;
+// this one names the block. Pass -content-id or -content-class to override it if
+// the site ever renames it.
+const contentClass = "reader-content"
+
 // Chapter is one fetched chapter, reduced to plain paragraphs.
 type Chapter struct {
-	Label      string
+	Number     int
+	Title      string
 	URL        string
 	Paragraphs []string
 }
 
-// Heading is the chapter title to print. Labels are often a bare number, which
-// reads poorly as a heading, so those get the Vietnamese word for "chapter".
+// Heading is the chapter title to print, falling back to the chapter number
+// when the page states no title.
 func (c *Chapter) Heading() string {
-	label := strings.TrimSpace(c.Label)
-	if label == "" {
-		return "Chương"
+	if c.Title != "" {
+		return c.Title
 	}
-	if _, err := strconv.Atoi(label); err == nil {
-		return "Chương " + label
-	}
-	return label
+	return "Chương " + strconv.Itoa(c.Number)
 }
 
 // WordCount is a rough word count, used to sanity-check extraction.
@@ -47,88 +51,59 @@ var blockTags = map[string]bool{
 
 // skipTags never contribute prose.
 //
-// Anchors are included because inside a chapter body they are always site
-// chrome: prev/next navigation and any call-to-action are links, while novel
-// prose does not need one. Inline emphasis tags (b, i, em) are deliberately
-// absent so italics in the prose survive.
+// Anchors and buttons are included because inside the chapter body they are
+// always site chrome — prev/next navigation and reader controls — while the
+// prose itself needs neither. Inline emphasis tags (b, i, em) are deliberately
+// absent so italics in the prose survive. <template> matters here specifically:
+// the site is a Next.js application and its streaming placeholders arrive in
+// templates, whose contents are not part of the chapter.
 var skipTags = map[string]bool{
-	"script": true, "style": true, "noscript": true, "iframe": true,
-	"ins": true, "form": true, "select": true, "button": true, "textarea": true,
+	"script": true, "style": true, "noscript": true, "iframe": true, "template": true,
+	"form": true, "select": true, "button": true, "textarea": true, "ins": true,
 	"a": true, "img": true, "svg": true, "nav": true, "header": true, "footer": true,
 }
 
-// junkClasses marks containers sites inject into or around a chapter body.
-// Their whole subtree is dropped.
-//
-// Matched as exact class tokens, not substrings: a substring rule for "ad"
-// swallows any class containing those letters, and Vietnamese class names hit
-// that often. The list is deliberately generic — the markup of the target site
-// could not be inspected while writing this, because it is behind a JavaScript
-// challenge — so it covers what these sites share rather than what one of them
-// names its blocks. When something site-specific survives into the PDF, the fix
-// is -content-id or -content-class, which selects the body directly.
-var junkClasses = map[string]bool{
-	"ads": true, "ad": true, "adsbygoogle": true, "advertisement": true, "banner": true,
-	"share": true, "social": true, "sponsor": true,
-	"comment": true, "comments": true, "comment-list": true,
-	"breadcrumb": true, "breadcrumbs": true, "pagination": true, "paging": true,
-	"related": true, "signature": true, "watermark": true,
-	"chapter-nav": true, "chapter-control": true, "control": true,
-}
-
-// hasJunkClass reports whether a node is an injected non-prose container.
-func hasJunkClass(n *html.Node) bool {
-	for _, tok := range strings.Fields(attr(n, "class")) {
-		if junkClasses[tok] {
-			return true
-		}
-	}
-	return false
-}
-
-// ContentSelector names the chapter body element directly, skipping the scoring
-// in FindContent. Both fields are optional; id is tried first.
+// ContentSelector names the chapter body element directly, overriding
+// contentClass. Both fields are optional; id is tried first.
 type ContentSelector struct {
 	ID    string
 	Class string
 }
 
-// ParseChapter extracts a chapter's paragraphs, restoring the words the site
-// serves through CSS :before rules instead of markup.
+// ParseChapter extracts a chapter's title and paragraphs.
 func ParseChapter(page []byte, ref ChapterRef, sel ContentSelector) (*Chapter, error) {
 	doc, err := html.Parse(bytes.NewReader(page))
 	if err != nil {
 		return nil, fmt.Errorf("parse chapter %s: %w", ref.URL, err)
 	}
-	words := ParseWordClasses(page)
 
-	content := ElementByIDOrClass(doc, sel.ID, sel.Class)
+	content := elementByIDOrClass(doc, sel.ID, sel.Class)
 	if content == nil {
 		if sel.ID != "" || sel.Class != "" {
 			return nil, fmt.Errorf("chapter %s: no element matching the requested content selector", ref.URL)
 		}
-		content = FindContent(doc, words)
+		content = elementByClass(doc, contentClass)
 	}
 	if content == nil {
-		return nil, fmt.Errorf("chapter %s: found no block of chapter text (the page may be an "+
-			"error or challenge page; pass -content-id or -content-class to name the body)", ref.URL)
+		return nil, fmt.Errorf("chapter %s: no .%s element (the page may be an error page; "+
+			"pass -content-id or -content-class if the site renamed it)", ref.URL, contentClass)
 	}
 
 	ch := &Chapter{
-		Label:      ref.Label,
+		Number:     ref.Number,
+		Title:      collapseSpaces(jsonLDString(jsonLD(doc, "chapter-jsonld"), "headline")),
 		URL:        ref.URL,
-		Paragraphs: extractParagraphs(content, words),
+		Paragraphs: extractParagraphs(content),
 	}
 	if len(ch.Paragraphs) == 0 {
 		return nil, fmt.Errorf("chapter %s: extracted no text", ref.URL)
 	}
-	ch.Paragraphs = dropRepeatedTitle(ch.Paragraphs, ref.Label)
+	ch.Paragraphs = dropRepeatedTitle(ch.Paragraphs, ch.Title)
 	return ch, nil
 }
 
-// extractParagraphs walks the content subtree into plain paragraphs, replacing
-// each word-carrying element with the word its CSS rule injects.
-func extractParagraphs(content *html.Node, words map[string]string) []string {
+// extractParagraphs walks the content subtree into plain paragraphs.
+func extractParagraphs(content *html.Node) []string {
 	var b strings.Builder
 
 	var walk func(*html.Node)
@@ -139,12 +114,7 @@ func extractParagraphs(content *html.Node, words map[string]string) []string {
 			b.WriteString(n.Data)
 			return
 		case html.ElementNode:
-			if skipTags[n.Data] || hasJunkClass(n) {
-				return
-			}
-			// These elements are empty in the markup; the CSS word replaces them.
-			if word, ok := injectedWord(n, words); ok {
-				b.WriteString(word)
+			if skipTags[n.Data] {
 				return
 			}
 			if blockTags[n.Data] {
@@ -171,28 +141,13 @@ func extractParagraphs(content *html.Node, words map[string]string) []string {
 	return paragraphs
 }
 
-// injectedWord returns the word a node's class supplies via CSS, if any.
-func injectedWord(n *html.Node, words map[string]string) (string, bool) {
-	class := attr(n, "class")
-	if class == "" {
-		return "", false
-	}
-	for _, tok := range strings.Fields(class) {
-		if word, ok := words[tok]; ok {
-			return word, true
-		}
-	}
-	return "", false
-}
-
 // dropRepeatedTitle removes a leading paragraph that only repeats the chapter
-// label, since the export prints its own heading.
-func dropRepeatedTitle(paragraphs []string, label string) []string {
-	if len(paragraphs) < 2 {
+// title, since the export prints its own heading.
+func dropRepeatedTitle(paragraphs []string, title string) []string {
+	if len(paragraphs) < 2 || title == "" {
 		return paragraphs
 	}
-	first := strings.TrimSpace(paragraphs[0])
-	if strings.EqualFold(first, strings.TrimSpace(label)) {
+	if strings.EqualFold(strings.TrimSpace(paragraphs[0]), strings.TrimSpace(title)) {
 		return paragraphs[1:]
 	}
 	return paragraphs

@@ -93,3 +93,26 @@ func nodeText(n *html.Node) string {
 func collapseSpaces(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
+
+// elementByClass finds the first element carrying the given class token.
+func elementByClass(root *html.Node, class string) *html.Node {
+	return findNode(root, func(n *html.Node) bool {
+		return n.Type == html.ElementNode && hasClass(n, class)
+	})
+}
+
+// elementByIDOrClass returns the element matching an explicit override, or nil
+// when neither is set or neither matches. The id is tried first.
+func elementByIDOrClass(root *html.Node, id, class string) *html.Node {
+	if id = strings.TrimSpace(id); id != "" {
+		if n := elementByID(root, id); n != nil {
+			return n
+		}
+	}
+	if class = strings.TrimSpace(class); class != "" {
+		if n := elementByClass(root, class); n != nil {
+			return n
+		}
+	}
+	return nil
+}

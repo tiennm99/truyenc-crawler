@@ -185,32 +185,3 @@ func TestResultSummary(t *testing.T) {
 		t.Errorf("Summary() = %q, want %q", got, want)
 	}
 }
-
-// A cookie given directly wins over a file, so a stale cookies.txt left in the
-// working directory cannot override the one the caller just passed.
-func TestResolveCookiePrefersInlineCookie(t *testing.T) {
-	req := Request{Cookie: "cf_clearance=inline", CookieFile: "/nonexistent/cookies.txt"}
-	got, err := req.resolveCookie()
-	if err != nil {
-		t.Fatalf("resolveCookie() error = %v", err)
-	}
-	if got != "cf_clearance=inline" {
-		t.Errorf("resolveCookie() = %q, want the inline cookie", got)
-	}
-}
-
-func TestResolveCookieReportsUnreadableFile(t *testing.T) {
-	req := Request{CookieFile: "/nonexistent/cookies.txt"}
-	if _, err := req.resolveCookie(); err == nil {
-		t.Error("resolveCookie() = nil error, want a read failure")
-	}
-}
-
-// No cookie at all is valid: the site may not be challenging this client.
-func TestResolveCookieEmptyWhenUnset(t *testing.T) {
-	req := Request{}
-	got, err := req.resolveCookie()
-	if err != nil || got != "" {
-		t.Errorf("resolveCookie() = (%q, %v), want (\"\", nil)", got, err)
-	}
-}

@@ -5,39 +5,7 @@ single PDF sized for reading on a phone.
 
 Built on [monkeyd-crawler](https://github.com/tiennm99/monkeyd-crawler), which does the same
 job for a different site. The PDF layout and font handling are carried over unchanged; the
-part that reads the site was rewritten, for the reason in the next section.
-
-## Read this first: the site is behind a Cloudflare challenge
-
-Every path on truyenc.net — the novel pages, `/robots.txt`, even `/favicon.ico` — answers
-`403` with `cf-mitigated: challenge`. That is a Cloudflare *managed challenge*: the response
-is a page of JavaScript that has to run and post back a token before any content is served.
-No HTTP client can do that, and no amount of browser-shaped headers changes it. Reader and
-extraction services do not get through either — Microlink refuses the URL as
-`"uses antibot protection"`, and the Internet Archive has no snapshot of the site at all.
-
-So the crawler needs a browser session to borrow. You solve the challenge once in your own
-browser and hand over the cookie:
-
-1. Open the novel page in your browser and let the check finish.
-2. Copy the `cf_clearance` cookie (devtools → Application → Cookies) and your exact
-   User-Agent (`navigator.userAgent` in the console).
-3. Pass both:
-
-```sh
-./truyenc-crawler -url https://truyenc.net/truyen/su-huynh-ta-thuc-qua-on-trong \
-  -cookie 'cf_clearance=<value>' \
-  -user-agent '<the exact string from that browser>'
-```
-
-Both are required together. Cloudflare binds the cookie to the User-Agent that solved the
-challenge *and* to your IP address, so a mismatched pair is refused as firmly as no cookie at
-all. The cookie also expires; refresh it the same way when a crawl starts failing. A
-`-cookie-file` accepts the same thing from disk, in either raw header form or the Netscape
-`cookies.txt` that browser export extensions write.
-
-When a run is blocked, it says so and stops rather than spending its retry budget on a
-request that cannot start succeeding.
+part that reads the site is specific to truyenc.net.
 
 ## Install
 
@@ -50,19 +18,17 @@ go build ./cmd/truyenc-crawler
 ## Usage
 
 ```sh
-./truyenc-crawler -url https://truyenc.net/truyen/su-huynh-ta-thuc-qua-on-trong \
-  -cookie 'cf_clearance=...' -user-agent '...'
+./truyenc-crawler -url https://truyenc.net/truyen/su-huynh-ta-thuc-qua-on-trong
 ```
 
 The PDF is named after the novel unless you pass `-out`.
 
 ```sh
 # Try the layout on 3 chapters before fetching the whole book
-./truyenc-crawler -url <novel url> -cookie '...' -user-agent '...' -limit 3
+./truyenc-crawler -url <novel url> -limit 3
 
 # Bigger type, A5 page for a tablet
-./truyenc-crawler -url <novel url> -cookie '...' -user-agent '...' \
-  -page a5 -font-size 14 -out truyen.pdf
+./truyenc-crawler -url <novel url> -page a5 -font-size 14 -out truyen.pdf
 ```
 
 ### Flags
@@ -70,9 +36,6 @@ The PDF is named after the novel unless you pass `-out`.
 | Flag | Default | Purpose |
 | --- | --- | --- |
 | `-url` | *required* | Novel landing page URL |
-| `-cookie` | none | Cookie header from a browser that has passed the challenge |
-| `-cookie-file` | none | Read that cookie from a file (raw header or Netscape `cookies.txt`) |
-| `-user-agent` | a Chrome string | Must match the browser the cookie came from |
 | `-out` | novel title | Output PDF path |
 | `-page` | `phone` | Page size: `phone`, `a5`, `a4` |
 | `-font-size` | `10` | Body font size in points |
@@ -84,67 +47,59 @@ The PDF is named after the novel unless you pass `-out`.
 | `-retries` | `3` | Retries per request |
 | `-limit` | `0` | Fetch only the first N chapters (0 = all) |
 | `-cache` | `.cache` | Cache directory for raw pages (empty to disable) |
-| `-content-id` | none | id of the chapter body element, skipping content detection |
+| `-content-id` | none | id of the chapter body element, overriding the site's class |
 | `-content-class` | none | class of the chapter body element, used when `-content-id` is unset |
 | `-dump` | none | Save every fetched page here, to inspect the site's markup |
 
 ## How it works
 
-1. Fetch the novel page and collect its chapter links.
-2. Follow the chapter list's pagination until no new pages turn up.
-3. Put the list in reading order and fetch every chapter concurrently.
+1. Fetch the novel page and read its title and chapter count from the page's JSON-LD.
+2. Build every chapter URL from that count.
+3. Fetch the chapters concurrently, taking each one's title and body from its own page.
 4. Render one PDF, each chapter starting on a new page.
 
-### The extractor does not know this site's markup
+### Why the chapter list is counted rather than scraped
 
-Normally a crawler names the chapter body with a selector — `#chapter-content` or whatever the
-site calls it. That could not be done here: the markup was never visible, for the reason
-above, and a guessed class name is the worst kind of wrong, because it *fails silently* and
-produces an empty chapter instead of an error.
+truyenc.net is a Next.js application, and its chapter list is fetched by the browser after
+the page loads. The served HTML links only the first chapter and the few newest ones — five
+anchors for a two-thousand-chapter book — so collecting links yields almost nothing.
 
-So the chapter body is found by scoring the page, the same idea as
-[Readability](https://github.com/mozilla/readability) and
-[Defuddle](https://github.com/kepano/defuddle): the block holding the most prose and the
-fewest links is the chapter. Text is claimed by the innermost block containing it, and
-enclosing blocks inherit only half the score — otherwise every block's text would also count
-for `<body>`, which then wins on any page carrying two runs of prose and drags the site's
-navigation into the PDF.
+What the HTML does carry is schema.org JSON-LD, and that is where the useful facts are: a
+`book-jsonld` block naming the novel and reporting `numberOfPages`.
 
-This costs a little accuracy against a hand-written selector and buys not having to know the
-markup at all, which also means a site redesign does not break the crawl. Once you have seen
-the real HTML — `-dump` will save it — `-content-id` or `-content-class` names the body
-directly and skips the scoring. An override that matches nothing is an error rather than a
-silent fall back to scoring, so a typo cannot quietly export a different block.
+Chapter URLs are `/truyen/<slug>/chuong-<n>` for every `n` in `1..numberOfPages`, with no
+gaps — verified by probing across the range, where `chuong-2097` answers and `chuong-2098` is
+a 404. So the whole book is addressable from a single request, and the count is the list.
 
-The chapter list is found the same way: every same-host link that looks like a chapter is
-grouped by its container, and only the richest container is kept. That is what separates the
-real list from the "latest chapters" teaser and the breadcrumb, which link real chapters too
-but live elsewhere and are far fewer. Collecting chapter links document-wide instead would mix
-the teaser's newest-first entries into the list and reorder the book.
+If the JSON-LD block is ever missing, the crawler falls back to the chapter links the page
+does carry, which yields a short book rather than no book.
 
-### Two site behaviours the extractor still handles
+### The chapter body and title
 
-**Chapter text served through CSS.** The ancestor site puts part of every chapter in the
-stylesheet rather than the markup — empty elements, with the words supplied by `:before`
-rules:
+The body is the `.reader-content` element. Its other classes are Tailwind utilities that a
+rebuild can change freely; this one names the block. Inside it, links, buttons, scripts and
+Next.js streaming `<template>` placeholders are dropped as site chrome, while inline emphasis
+is kept so italics in the prose survive.
 
-```html
-Buổi <span class="w-a1b2"></span> hôm ấy
-```
+The title comes from each chapter page's own `chapter-jsonld` block, whose `headline` field
+holds it. That is deliberate rather than incidental: the chapter heading rendered in the
+markup has the publish date run into it, so reading the DOM produces headings with the date
+wedged in the middle of the chapter name. The JSON-LD headline is clean.
 
-```css
-.w-a1b2:before { content: "sáng"; }
-```
+`-dump` saves the fetched HTML if you want to look. `-content-id` or `-content-class`
+overrides the body selector should the site rename it; an override that matches nothing is an
+error rather than a silent fall back, so a typo cannot quietly export a different block.
 
-Reading DOM text alone drops those words with no visible error. The extractor parses the
-rules and substitutes each word back, and the *scorer* counts them too — a body that is mostly
-empty spans otherwise scores near zero and loses to the site's own menu.
+## If the site starts refusing you
 
-**Chapter URLs cannot be generated.** Numbering has gaps and slugs are not uniform between
-novels, so chapter links are always parsed from the page rather than built from a count.
-Chapters are ordered by the number in their label when every chapter has one, which survives
-both a newest-first list and list pages fetched out of order; otherwise the site's own order
-is kept, reversed when it runs newest-first.
+Cloudflare fronts truyenc.net and judges the requesting address. From an ordinary home
+connection it serves normally. From a datacenter or VPS address it may answer every path —
+including `/robots.txt` and `/favicon.ico` — with `403` and `cf-mitigated: challenge`, which
+is a JavaScript challenge no HTTP client can solve.
+
+A `403` is treated as final rather than retried, so a blocked run fails fast instead of
+spending its retry budget. There is no way around it in-process: run the crawl from an
+address with better standing.
 
 ## Politeness and caching
 
@@ -158,20 +113,20 @@ settings costs no requests. Delete the directory to refetch.
 go test ./...
 ```
 
-Tests run against synthetic fixtures — no network access, and nothing from the real site.
-They cover the CSS-injected words, the newest-first ordering, paginated chapter lists,
-numbering gaps, challenge detection, and a full URL-to-PDF run against a local fixture site.
+Tests run against synthetic fixtures — no network access, and nothing from the real site. The
+fixture site is shaped like truyenc.net: a landing page that states its chapter count while
+linking only two chapters, and chapter pages with a `.reader-content` body, a JSON-LD title
+that the body then repeats, and chrome that must not reach the PDF.
 
-Since the real site could not be reached while writing this, those fixtures encode what these
-sites have in common rather than what truyenc.net specifically does. Treat the first real run
-as the actual test: use `-limit 3` and read the PDF before fetching a whole book.
+The fixtures encode the site's shape as observed, so treat the first real run as the actual
+test: use `-limit 3` and read the PDF before fetching a whole book.
 
 ## Layout
 
 ```
 cmd/truyenc-crawler/    CLI
 export/                 URL -> PDF in one call; shared by the CLI and importers
-truyenc/                fetching, content detection, HTML/CSS parsing, crawl orchestration
+truyenc/                fetching, JSON-LD and HTML parsing, crawl orchestration
 pdfout/                 PDF rendering, font resolution, bundled fallback font
 ```
 
@@ -184,10 +139,9 @@ zeroing `CacheDir` or `Delay`.
 
 ```go
 result, err := export.Export(ctx, export.Request{
-	NovelURL:  "https://truyenc.net/truyen/su-huynh-ta-thuc-qua-on-trong",
-	OutDir:    tmpDir,
-	Cookie:    "cf_clearance=...",
-	UserAgent: "...",
+	NovelURL: "https://truyenc.net/truyen/su-huynh-ta-thuc-qua-on-trong",
+	OutDir:   tmpDir,
+	Limit:    3,
 })
 ```
 
@@ -219,5 +173,4 @@ licensing.
 ## Scope
 
 Downloaded text stays on your machine. Only fetch content you are allowed to read offline, and
-respect the site's terms. The cookie you pass is a credential for your own browser session —
-do not commit it; `.gitignore` already covers `cookies.txt`.
+respect the site's terms.

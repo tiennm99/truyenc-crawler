@@ -5,129 +5,154 @@ import (
 	"testing"
 )
 
-// chapterPage is a chapter page in the shape these sites share: navigation
-// above and below the body, an ad slot and a comment block inside the page, and
-// a body whose text is partly served through CSS :before rules rather than
-// markup.
-//
-// The CSS trick is the one that fails silently: the spans are empty, so reading
-// DOM text alone drops those words without any error, and the export looks fine
-// until it is read.
-const chapterPage = `<html><head><style>
-.w-a1b2:before { content: "s\00E1ng"; }
-.w-c3d4:before { content: "tr\1EDDi"; }
-</style></head><body>
-<nav class="chapter-nav"><a href="/truyen/x/chuong-2">Chương trước</a><a href="/truyen/x/chuong-4">Chương sau</a></nav>
-<div class="container">
-  <h2>Chương 3</h2>
-  <div class="ads">Quảng cáo mời bạn xem thêm truyện khác trên trang của chúng tôi ngay hôm nay</div>
-  <div id="noi-dung">
-    <p>Buổi <span class="w-a1b2"></span> hôm ấy, bầu <span class="w-c3d4"></span> trong xanh lạ thường.</p>
-    <p>Đoạn văn thứ hai được viết ra chỉ để kiểm tra bộ tách chữ của chương truyện.</p>
-    <p>Đoạn văn thứ ba cũng vậy, dài vừa đủ để khối nội dung này thắng điểm.</p>
-    <div class="signature">[Truyện được đăng tải tại một trang nào đó]</div>
-  </div>
-  <div class="comments"><p>Một bình luận của người đọc nào đó ở bên dưới chương truyện này.</p></div>
-</div>
-<footer><a href="/">Trang chủ</a></footer>
-</body></html>`
+var testRef = ChapterRef{Number: 7, URL: "https://truyenc.net/truyen/vi-du/chuong-7"}
 
-var chapter3 = ChapterRef{Label: "Chương 3", URL: "https://truyenc.net/truyen/x/chuong-3", Number: 3}
+// chapterPage builds a chapter in the site's shape: the title in JSON-LD, the
+// body in a .reader-content block, and reader chrome around and inside it.
+const chapterPageHTML = `<html><head>
+<script type="application/ld+json" id="chapter-jsonld">
+{"@type":"Article","headline":"Chương 7:  Thử nghiệm"}
+</script></head><body>
+<nav><a href="/truyen/vi-du">Mục lục</a></nav>
+<div class="reader-content prose prose-lg">
+  <p>Đoạn văn thứ nhất, viết ra để kiểm tra việc bóc tách nội dung.</p>
+  <p>Đoạn văn thứ hai, cũng viết ra cho đủ hai đoạn.</p>
+  <a href="/truyen/vi-du/chuong-8">Chương sau</a>
+  <button>Cài đặt</button>
+  <template><p>Khối chờ của trình duyệt</p></template>
+  <script>console.log("theo dõi")</script>
+</div>
+<footer>Bản quyền</footer></body></html>`
 
 func TestParseChapter(t *testing.T) {
-	ch, err := ParseChapter([]byte(chapterPage), chapter3, ContentSelector{})
+	ch, err := ParseChapter([]byte(chapterPageHTML), testRef, ContentSelector{})
 	if err != nil {
 		t.Fatalf("ParseChapter() error = %v", err)
 	}
-	text := strings.Join(ch.Paragraphs, "\n")
 
-	// The words the stylesheet supplies must be back in the prose.
-	for _, word := range []string{"sáng", "trời"} {
-		if !strings.Contains(text, word) {
-			t.Errorf("CSS-injected word %q missing from:\n%s", word, text)
+	// Taken from JSON-LD, with the site's doubled space collapsed.
+	if ch.Title != "Chương 7: Thử nghiệm" {
+		t.Errorf("Title = %q, want the JSON-LD headline", ch.Title)
+	}
+	if ch.Number != 7 {
+		t.Errorf("Number = %d, want 7", ch.Number)
+	}
+	if len(ch.Paragraphs) != 2 {
+		t.Fatalf("got %d paragraphs, want 2: %q", len(ch.Paragraphs), ch.Paragraphs)
+	}
+
+	body := strings.Join(ch.Paragraphs, "\n")
+	// Everything that is chrome rather than prose has to be gone: the
+	// navigation outside the block, and the link, button, template and script
+	// inside it.
+	for _, unwanted := range []string{"Mục lục", "Chương sau", "Cài đặt", "Khối chờ", "theo dõi", "Bản quyền"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("paragraphs contain chrome %q:\n%s", unwanted, body)
 		}
 	}
-	// And the site's own furniture must not be.
-	for _, junk := range []string{"Quảng cáo", "bình luận", "Chương trước", "đăng tải"} {
-		if strings.Contains(text, junk) {
-			t.Errorf("kept site furniture %q in:\n%s", junk, text)
-		}
-	}
-	if len(ch.Paragraphs) != 3 {
-		t.Errorf("got %d paragraphs, want 3:\n%s", len(ch.Paragraphs), text)
+	if ch.WordCount() == 0 {
+		t.Error("WordCount() = 0")
 	}
 }
 
-// The heading is printed by the exporter, so a body that opens by repeating it
-// would print it twice.
+// The body opens by repeating its own title, and the export prints its own
+// heading, so that first paragraph must go.
 func TestParseChapterDropsRepeatedTitle(t *testing.T) {
-	page := `<html><body><div><p>Chương 3</p>
-	<p>Đoạn văn mở đầu của chương, đủ dài để khối này được chọn làm nội dung chính.</p>
-	<p>Đoạn văn thứ hai của chương, cũng đủ dài để cộng thêm điểm cho khối nội dung.</p>
+	page := `<html><head>
+	<script type="application/ld+json" id="chapter-jsonld">{"headline":"Chương 7: Thử nghiệm"}</script>
+	</head><body><div class="reader-content">
+	<p>Chương 7: Thử nghiệm</p>
+	<p>Đoạn văn thứ nhất, viết ra để kiểm tra việc bóc tách nội dung.</p>
+	<p>Đoạn văn thứ hai, cũng viết ra cho đủ hai đoạn.</p>
 	</div></body></html>`
-	ch, err := ParseChapter([]byte(page), chapter3, ContentSelector{})
+
+	ch, err := ParseChapter([]byte(page), testRef, ContentSelector{})
 	if err != nil {
 		t.Fatalf("ParseChapter() error = %v", err)
 	}
-	if strings.TrimSpace(ch.Paragraphs[0]) == "Chương 3" {
-		t.Errorf("first paragraph still repeats the heading: %q", ch.Paragraphs[0])
+	if len(ch.Paragraphs) != 2 {
+		t.Fatalf("got %d paragraphs, want 2: %q", len(ch.Paragraphs), ch.Paragraphs)
+	}
+	if strings.EqualFold(ch.Paragraphs[0], ch.Title) {
+		t.Errorf("first paragraph still repeats the title: %q", ch.Paragraphs[0])
+	}
+}
+
+// Without a JSON-LD headline the number is all there is to print.
+func TestChapterHeadingFallsBackToTheNumber(t *testing.T) {
+	page := `<html><body><div class="reader-content">
+	<p>Đoạn văn duy nhất, viết ra để kiểm tra tiêu đề dự phòng.</p>
+	</div></body></html>`
+
+	ch, err := ParseChapter([]byte(page), testRef, ContentSelector{})
+	if err != nil {
+		t.Fatalf("ParseChapter() error = %v", err)
+	}
+	if got := ch.Heading(); got != "Chương 7" {
+		t.Errorf("Heading() = %q, want %q", got, "Chương 7")
+	}
+}
+
+func TestChapterHeadingPrefersTheTitle(t *testing.T) {
+	ch := &Chapter{Number: 7, Title: "Chương 7: Thử nghiệm"}
+	if got := ch.Heading(); got != "Chương 7: Thử nghiệm" {
+		t.Errorf("Heading() = %q, want the title", got)
 	}
 }
 
 func TestParseChapterHonoursContentSelector(t *testing.T) {
-	ch, err := ParseChapter([]byte(chapterPage), chapter3, ContentSelector{ID: "noi-dung"})
+	page := `<html><body>
+	<div class="reader-content"><p>Khối mà trang thường dùng cho nội dung.</p></div>
+	<div id="that-su"><p>Khối được chỉ định rõ ràng qua tham số dòng lệnh.</p></div>
+	</body></html>`
+
+	ch, err := ParseChapter([]byte(page), testRef, ContentSelector{ID: "that-su"})
 	if err != nil {
 		t.Fatalf("ParseChapter() error = %v", err)
 	}
-	if len(ch.Paragraphs) != 3 {
-		t.Errorf("got %d paragraphs, want 3: %v", len(ch.Paragraphs), ch.Paragraphs)
+	if !strings.Contains(strings.Join(ch.Paragraphs, "\n"), "chỉ định rõ ràng") {
+		t.Errorf("selector was ignored; got %q", ch.Paragraphs)
 	}
 }
 
-// A selector that matches nothing must fail loudly. Falling back to scoring
-// would hide the typo and quietly export a different block.
+// A selector that matches nothing is a mistake worth reporting, not a reason to
+// quietly fall back and export the wrong block.
 func TestParseChapterErrorsOnUnmatchedSelector(t *testing.T) {
-	_, err := ParseChapter([]byte(chapterPage), chapter3, ContentSelector{ID: "khong-ton-tai"})
-	if err == nil {
-		t.Error("ParseChapter() = nil error, want a failure for an unmatched selector")
+	page := `<html><body><div class="reader-content"><p>Nội dung nào đó ở đây.</p></div></body></html>`
+	if _, err := ParseChapter([]byte(page), testRef, ContentSelector{Class: "khong-ton-tai"}); err == nil {
+		t.Error("ParseChapter() = nil error, want a failure on an unmatched selector")
 	}
 }
 
-// A challenge or error page reaching the extractor must be reported, not turned
-// into an empty chapter.
-func TestParseChapterErrorsOnPageWithoutProse(t *testing.T) {
-	page := `<html><head><title>Just a moment...</title></head><body>
-	<div><a href="/">Trang chủ</a></div></body></html>`
-	if _, err := ParseChapter([]byte(page), chapter3, ContentSelector{}); err == nil {
-		t.Error("ParseChapter() = nil error, want a failure on a page with no chapter text")
+// A page with no body block is a fetch that went wrong — an error page, a
+// redirect — not a chapter that happens to be empty.
+func TestParseChapterErrorsWithoutABodyBlock(t *testing.T) {
+	page := `<html><body><div class="something-else"><p>Không phải nội dung chương.</p></div></body></html>`
+	if _, err := ParseChapter([]byte(page), testRef, ContentSelector{}); err == nil {
+		t.Error("ParseChapter() = nil error, want a failure when .reader-content is absent")
 	}
 }
 
-func TestChapterHeading(t *testing.T) {
-	tests := []struct{ label, want string }{
-		{"Chương 3: Tên hồi", "Chương 3: Tên hồi"},
-		{"12", "Chương 12"},
-		{"", "Chương"},
-	}
-	for _, tt := range tests {
-		ch := &Chapter{Label: tt.label}
-		if got := ch.Heading(); got != tt.want {
-			t.Errorf("Heading() for %q = %q, want %q", tt.label, got, tt.want)
-		}
-	}
-}
+func TestElementByIDOrClass(t *testing.T) {
+	doc := mustParse([]byte(`<html><body>
+	<div id="a">theo id</div><div class="b c">theo class</div>
+	</body></html>`))
 
-func TestParseWordClasses(t *testing.T) {
-	css := []byte(`.a:before{content:"m\1ED9t"} .b::before { content : "hai" } .c:after{content:"ba"}`)
-	words := ParseWordClasses(css)
-	if words["a"] != "một" {
-		t.Errorf("escaped word = %q, want %q", words["a"], "một")
+	if n := elementByIDOrClass(doc, "a", ""); n == nil || nodeText(n) != "theo id" {
+		t.Error("elementByIDOrClass() did not match on id")
 	}
-	if words["b"] != "hai" {
-		t.Errorf("double-colon rule = %q, want %q", words["b"], "hai")
+	// A class token has to match as a whole token, not as a substring.
+	if n := elementByIDOrClass(doc, "", "c"); n == nil || nodeText(n) != "theo class" {
+		t.Error("elementByIDOrClass() did not match on class")
 	}
-	// :after is decoration, not prose the DOM is missing.
-	if _, ok := words["c"]; ok {
-		t.Error("an :after rule was treated as a missing word")
+	// The id is tried first.
+	if n := elementByIDOrClass(doc, "a", "b"); n == nil || nodeText(n) != "theo id" {
+		t.Error("elementByIDOrClass() did not prefer the id")
+	}
+	if n := elementByIDOrClass(doc, "", ""); n != nil {
+		t.Error("elementByIDOrClass() matched with nothing requested")
+	}
+	if n := elementByIDOrClass(doc, "z", "z"); n != nil {
+		t.Error("elementByIDOrClass() matched an absent id and class")
 	}
 }

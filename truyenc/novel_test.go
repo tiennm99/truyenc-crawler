@@ -1,230 +1,159 @@
 package truyenc
 
 import (
-	"net/url"
+	"bytes"
+	"strconv"
 	"testing"
+
+	"golang.org/x/net/html"
 )
 
-const novelURL = "https://truyenc.net/truyen/vi-du-mot-cuon-truyen"
+const novelURL = "https://truyenc.net/truyen/vi-du"
 
-// novelPage is a novel landing page in the shape these sites share: a heading,
-// a short newest-first teaser of the latest chapters, the real chapter list
-// (also newest-first), and pagination.
-//
-// The teaser matters: it links real chapters, so an extractor that collects
-// chapter links document-wide picks it up and reorders the book.
-const novelPage = `<html><head><title>Ví Dụ Một Cuốn Truyện - TruyenC</title></head><body>
-<nav class="breadcrumb"><a href="/">Trang chủ</a><a href="/truyen/vi-du-mot-cuon-truyen">Ví Dụ</a></nav>
-<h1>Ví Dụ Một Cuốn Truyện</h1>
-<div class="latest"><h3>Chương mới nhất</h3><ul>
-  <li><a href="/truyen/vi-du-mot-cuon-truyen/chuong-5">Chương 5</a></li>
-  <li><a href="/truyen/vi-du-mot-cuon-truyen/chuong-4">Chương 4</a></li>
-</ul></div>
-<div id="chuong"><ul class="list-chapter">
-  <li><a href="/truyen/vi-du-mot-cuon-truyen/chuong-5">Chương 5: Năm</a></li>
-  <li><a href="/truyen/vi-du-mot-cuon-truyen/chuong-4">Chương 4: Bốn</a></li>
-  <li><a href="/truyen/vi-du-mot-cuon-truyen/chuong-3">Chương 3: Ba</a></li>
-  <li><a href="/truyen/vi-du-mot-cuon-truyen/chuong-2">Chương 2: Hai</a></li>
-  <li><a href="/truyen/vi-du-mot-cuon-truyen/chuong-1">Chương 1: Một</a></li>
-</ul></div>
-<div class="pagination">
-  <a href="/truyen/vi-du-mot-cuon-truyen?page=1">1</a>
-  <a href="/truyen/vi-du-mot-cuon-truyen?page=2">2</a>
-  <a href="/truyen/vi-du-mot-cuon-truyen?page=3">3</a>
-  <a href="/truyen/mot-truyen-khac?page=2">Truyện khác</a>
-</div>
-</body></html>`
+// novelPage builds a landing page in the site's shape: the chapter count stated
+// in JSON-LD, and only a couple of chapters actually linked.
+func novelPage(count string) []byte {
+	return []byte(`<html><head><title>Ví Dụ - TruyenC</title>
+	<script type="application/ld+json" id="book-jsonld">
+	{"@type":"Book","name":"Ví Dụ","numberOfPages":"` + count + `"}
+	</script></head><body>
+	<h1>Ví Dụ (trang)</h1>
+	<a href="/truyen/vi-du/chuong-1">Chương 1</a>
+	<a href="/truyen/vi-du/chuong-4">Chương 4</a>
+	</body></html>`)
+}
 
-func TestParseNovelPage(t *testing.T) {
-	novel, err := ParseNovelPage([]byte(novelPage), novelURL)
+// The stated count is the whole book; the anchors are only a teaser.
+func TestParseNovelPageUsesStatedChapterCount(t *testing.T) {
+	novel, err := ParseNovelPage(novelPage("4"), novelURL)
 	if err != nil {
 		t.Fatalf("ParseNovelPage() error = %v", err)
 	}
-	if novel.Title != "Ví Dụ Một Cuốn Truyện" {
-		t.Errorf("Title = %q", novel.Title)
+	if len(novel.Chapters) != 4 {
+		t.Fatalf("got %d chapters, want 4", len(novel.Chapters))
 	}
-	if novel.Slug != "vi-du-mot-cuon-truyen" {
-		t.Errorf("Slug = %q", novel.Slug)
-	}
-	if len(novel.Chapters) != 5 {
-		t.Fatalf("got %d chapters, want 5: %+v", len(novel.Chapters), novel.Chapters)
-	}
-	// The list is newest-first on the page and must come back in reading order.
 	for i, ref := range novel.Chapters {
-		if ref.Number != i+1 {
-			t.Errorf("chapter %d has Number = %d, want %d (%q)", i, ref.Number, i+1, ref.Label)
+		wantNum := i + 1
+		wantURL := "https://truyenc.net/truyen/vi-du/chuong-" + strconv.Itoa(wantNum)
+		if ref.Number != wantNum {
+			t.Errorf("chapter %d: Number = %d, want %d", i, ref.Number, wantNum)
+		}
+		if ref.URL != wantURL {
+			t.Errorf("chapter %d: URL = %q, want %q", i, ref.URL, wantURL)
 		}
 	}
 }
 
-// The two-entry teaser must not win over the five-entry list, and must not add
-// duplicates to it.
-func TestParseNovelPageIgnoresLatestChaptersTeaser(t *testing.T) {
-	novel, err := ParseNovelPage([]byte(novelPage), novelURL)
+// The JSON-LD name is the bare novel title; the <h1> on this site carries extra
+// wording, so it must not win.
+func TestParseNovelPagePrefersJSONLDTitle(t *testing.T) {
+	novel, err := ParseNovelPage(novelPage("2"), novelURL)
 	if err != nil {
 		t.Fatalf("ParseNovelPage() error = %v", err)
 	}
-	seen := map[string]int{}
-	for _, ref := range novel.Chapters {
-		seen[ref.URL]++
+	if novel.Title != "Ví Dụ" {
+		t.Errorf("Title = %q, want %q", novel.Title, "Ví Dụ")
 	}
-	for u, n := range seen {
-		if n != 1 {
-			t.Errorf("%s appears %d times, want once", u, n)
-		}
+	if novel.Slug != "vi-du" {
+		t.Errorf("Slug = %q, want %q", novel.Slug, "vi-du")
 	}
 }
 
-func TestParseNovelPageFallsBackToDocumentTitle(t *testing.T) {
-	page := `<html><head><title>Tên Truyện - TruyenC</title></head><body>
-	<ul><li><a href="/truyen/x/chuong-1">Chương 1</a></li>
-	<li><a href="/truyen/x/chuong-2">Chương 2</a></li></ul></body></html>`
-	novel, err := ParseNovelPage([]byte(page), "https://truyenc.net/truyen/x")
+// Without a stated count there is nothing to count to, so the links the page
+// does carry are all there is.
+func TestParseNovelPageFallsBackToLinkedChapters(t *testing.T) {
+	page := []byte(`<html><head><title>Ví Dụ - TruyenC</title></head><body>
+	<a href="/truyen/vi-du/chuong-3">Chương 3</a>
+	<a href="/truyen/vi-du/chuong-1">Chương 1</a>
+	<a href="/truyen/vi-du/chuong-1">Chương 1 lần nữa</a>
+	<a href="https://khac.net/truyen/vi-du/chuong-9">Truyện khác</a>
+	<a href="/truyen/vi-du">Mục lục</a>
+	</body></html>`)
+
+	novel, err := ParseNovelPage(page, novelURL)
 	if err != nil {
 		t.Fatalf("ParseNovelPage() error = %v", err)
 	}
-	// The site name after the separator is not part of the novel's title.
-	if novel.Title != "Tên Truyện" {
-		t.Errorf("Title = %q, want %q", novel.Title, "Tên Truyện")
+	// Deduplicated, sorted into reading order, and limited to this host.
+	want := []int{1, 3}
+	if len(novel.Chapters) != len(want) {
+		t.Fatalf("got %d chapters, want %d: %+v", len(novel.Chapters), len(want), novel.Chapters)
+	}
+	for i, n := range want {
+		if novel.Chapters[i].Number != n {
+			t.Errorf("chapter %d: Number = %d, want %d", i, novel.Chapters[i].Number, n)
+		}
+	}
+	// No <h1> and no JSON-LD: the site name has to come off the document title.
+	if novel.Title != "Ví Dụ" {
+		t.Errorf("Title = %q, want the document title without the site name", novel.Title)
 	}
 }
 
 func TestParseNovelPageErrorsWithoutChapters(t *testing.T) {
-	page := `<html><body><h1>Truyện</h1><p>Không có chương nào.</p></body></html>`
-	if _, err := ParseNovelPage([]byte(page), novelURL); err == nil {
-		t.Error("ParseNovelPage() = nil error, want a failure when nothing links a chapter")
+	page := []byte(`<html><head><title>Ví Dụ - TruyenC</title></head>
+	<body><a href="/tac-gia/ai-do">Tác giả</a></body></html>`)
+	if _, err := ParseNovelPage(page, novelURL); err == nil {
+		t.Error("ParseNovelPage() = nil error, want a failure when nothing yields chapters")
 	}
 }
 
-func TestChapterListPages(t *testing.T) {
-	base, err := url.Parse(novelURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pages, err := ChapterListPages([]byte(novelPage), base)
-	if err != nil {
-		t.Fatalf("ChapterListPages() error = %v", err)
-	}
-	want := []string{
-		"https://truyenc.net/truyen/vi-du-mot-cuon-truyen?page=2",
-		"https://truyenc.net/truyen/vi-du-mot-cuon-truyen?page=3",
-	}
-	if len(pages) != len(want) {
-		t.Fatalf("got %v, want %v", pages, want)
-	}
-	for i := range want {
-		if pages[i] != want[i] {
-			t.Errorf("page %d = %q, want %q", i, pages[i], want[i])
-		}
+// A count of zero is not a book; it must not silently export nothing.
+func TestParseNovelPageErrorsOnZeroCount(t *testing.T) {
+	page := []byte(`<html><head>
+	<script type="application/ld+json" id="book-jsonld">
+	{"name":"Ví Dụ","numberOfPages":"0"}
+	</script></head><body></body></html>`)
+	if _, err := ParseNovelPage(page, novelURL); err == nil {
+		t.Error("ParseNovelPage() = nil error, want a failure on a zero count")
 	}
 }
 
-// "?page=1" is the page already fetched, and another novel's pager belongs to
-// another novel; following either wastes requests or corrupts the book.
-func TestChapterListPagesSkipsFirstPageAndOtherNovels(t *testing.T) {
-	base, _ := url.Parse(novelURL)
-	pages, err := ChapterListPages([]byte(novelPage), base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range pages {
-		if p == novelURL || p == novelURL+"?page=1" {
-			t.Errorf("%q is the page we already have", p)
-		}
-		if u, _ := url.Parse(p); u != nil && u.Path != base.Path {
-			t.Errorf("%q leaves the novel's own path", p)
-		}
-	}
-}
-
-func TestChapterListPagesHandlesPathPagination(t *testing.T) {
-	page := `<html><body><ul><li><a href="/truyen/x/chuong-1">Chương 1</a></li></ul>
-	<a href="/truyen/x/trang-2">2</a><a href="/truyen/x/page/3">3</a></body></html>`
-	base, _ := url.Parse("https://truyenc.net/truyen/x")
-	pages, err := ChapterListPages([]byte(page), base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(pages) != 2 {
-		t.Fatalf("got %v, want both path-style pages", pages)
-	}
-}
-
-// Numbering gaps are normal on these sites; the list must not be renumbered or
-// have holes filled in.
-func TestMergeChapterRefsKeepsGapsAndDropsDuplicates(t *testing.T) {
-	first := []ChapterRef{{URL: "/c/1", Number: 1}, {URL: "/c/2", Number: 2}}
-	second := []ChapterRef{{URL: "/c/2", Number: 2}, {URL: "/c/5", Number: 5}}
-	merged := MergeChapterRefs(first, second)
-
-	got := make([]int, 0, len(merged))
-	for _, ref := range merged {
-		got = append(got, ref.Number)
-	}
-	if len(got) != 3 || got[0] != 1 || got[1] != 2 || got[2] != 5 {
-		t.Errorf("merged numbers = %v, want [1 2 5]", got)
-	}
-}
-
-// List pages arriving out of order must still produce one ordered book.
-func TestMergeChapterRefsOrdersPagesFetchedOutOfOrder(t *testing.T) {
-	late := []ChapterRef{{URL: "/c/9", Number: 9}, {URL: "/c/10", Number: 10}}
-	early := []ChapterRef{{URL: "/c/1", Number: 1}, {URL: "/c/2", Number: 2}}
-	merged := MergeChapterRefs(late, early)
-
-	for i, want := range []int{1, 2, 9, 10} {
-		if merged[i].Number != want {
-			t.Fatalf("merged = %+v, want ascending 1 2 9 10", merged)
-		}
-	}
-}
-
-// Without numbers there is nothing to sort by, so the site's order is kept and
-// only reversed when it runs newest-first.
-func TestSortChaptersReversesUnnumberedDescendingList(t *testing.T) {
-	refs := []ChapterRef{
-		{URL: "/c/c", Label: "Hồi kết"},
-		{URL: "/c/b", Label: "Giữa truyện"},
-		{URL: "/c/a", Label: "Mở đầu"},
-	}
-	got := sortChapters(refs)
-	if got[0].Label != "Hồi kết" {
-		t.Errorf("an unnumbered list with no direction to read was reordered: %+v", got)
-	}
-}
-
-func TestChapterNumber(t *testing.T) {
-	tests := []struct {
-		label, path string
-		want        int
+// The count is quoted in the site's JSON-LD, but a bare number is just as valid
+// JSON-LD and must work too.
+func TestJSONLDIntAcceptsStringsAndNumbers(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want int
 	}{
-		{"Chương 12: Tên hồi", "/truyen/x/chuong-12", 12},
-		{"Chuong 7", "/truyen/x/7", 7},
-		{"12", "/truyen/x/chuong-12", 12},
-		{"Tên hồi không số", "/truyen/x/chuong-99", 99},
-		// A novel id in the path must not be read as a chapter number.
-		{"Chương 3", "/truyen/x-1670/chuong-3", 3},
-		{"Ngoại truyện", "/truyen/x/ngoai-truyen", 0},
+		{`{"numberOfPages":"2097"}`, 2097},
+		{`{"numberOfPages":2097}`, 2097},
+		{`{"numberOfPages":" 12 "}`, 12},
+		{`{"numberOfPages":"abc"}`, 0},
+		{`{}`, 0},
 	}
-	for _, tt := range tests {
-		if got := chapterNumber(tt.label, tt.path); got != tt.want {
-			t.Errorf("chapterNumber(%q, %q) = %d, want %d", tt.label, tt.path, got, tt.want)
+	for _, c := range cases {
+		page := []byte(`<html><head><script type="application/ld+json" id="book-jsonld">` +
+			c.raw + `</script></head><body></body></html>`)
+		doc := mustParse(page)
+		if got := jsonLDInt(jsonLD(doc, "book-jsonld"), "numberOfPages"); got != c.want {
+			t.Errorf("jsonLDInt(%s) = %d, want %d", c.raw, got, c.want)
 		}
 	}
 }
 
-// Pagination controls are bare numbers in a nav block, exactly like some
-// chapter labels; only the URL settles which is which.
-func TestChapterRefsRejectsPaginationLinks(t *testing.T) {
-	page := `<html><body><div class="pagination">
-	<a href="/truyen/x?page=2">2</a><a href="/truyen/x?page=3">3</a></div>
-	<ul><li><a href="/truyen/x/chuong-1">Chương 1</a></li>
-	<li><a href="/truyen/x/chuong-2">Chương 2</a></li></ul></body></html>`
-	novel, err := ParseNovelPage([]byte(page), "https://truyenc.net/truyen/x")
+// A malformed or missing block must not panic or fail; every caller has a
+// fallback.
+func TestJSONLDToleratesMissingAndMalformedBlocks(t *testing.T) {
+	doc := mustParse([]byte(`<html><head>
+	<script type="application/ld+json" id="book-jsonld">{not json}</script>
+	</head><body></body></html>`))
+	if got := jsonLD(doc, "book-jsonld"); got != nil {
+		t.Errorf("jsonLD() on malformed JSON = %v, want nil", got)
+	}
+	if got := jsonLD(doc, "absent-jsonld"); got != nil {
+		t.Errorf("jsonLD() on a missing block = %v, want nil", got)
+	}
+	if got := jsonLDString(nil, "name"); got != "" {
+		t.Errorf("jsonLDString(nil) = %q, want empty", got)
+	}
+}
+
+// mustParse parses fixture HTML, which is always well-formed here.
+func mustParse(page []byte) *html.Node {
+	doc, err := html.Parse(bytes.NewReader(page))
 	if err != nil {
-		t.Fatalf("ParseNovelPage() error = %v", err)
+		panic(err)
 	}
-	if len(novel.Chapters) != 2 {
-		t.Fatalf("got %d chapters, want 2: %+v", len(novel.Chapters), novel.Chapters)
-	}
+	return doc
 }

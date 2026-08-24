@@ -71,14 +71,8 @@ func parseFlags() (*export.Request, error) {
 	flag.StringVar(&req.CacheDir, "cache", export.DefaultCacheDir,
 		"directory for cached pages, so re-exports need no requests (empty to disable)")
 
-	flag.StringVar(&req.Cookie, "cookie", "",
-		"Cookie header from a browser that has passed the site's challenge, e.g. 'cf_clearance=...'")
-	flag.StringVar(&req.CookieFile, "cookie-file", "",
-		"read the cookie from a file instead (raw header or Netscape cookies.txt)")
-	flag.StringVar(&req.UserAgent, "user-agent", "",
-		"User-Agent to send; must match the browser the cookie came from")
 	flag.StringVar(&req.Content.ID, "content-id", "",
-		"id of the chapter body element (default: locate it by scoring the page)")
+		"id of the chapter body element (default: the class the site uses)")
 	flag.StringVar(&req.Content.Class, "content-class", "",
 		"class of the chapter body element, used when -content-id is unset")
 	flag.StringVar(&req.DumpDir, "dump", "",
