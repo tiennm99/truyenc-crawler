@@ -62,19 +62,50 @@ func (c *Crawler) Novel(ctx context.Context, novelURL string) (*Novel, error) {
 	return novel, nil
 }
 
-// Chapters fetches every chapter concurrently and returns them in reading
-// order.
+// Chapters fetches every chapter and returns them in reading order.
 //
-// A chapter the site does not have is skipped: the chapter list is built by
-// counting to the highest chapter number, and a number withdrawn after
-// publication answers 404 forever, so failing the run on it would make a full
-// export impossible. Every other failure still fails the whole run rather than
-// yielding a book with an unexplained hole in it — only a chapter proven absent
-// is dropped, and the numbers dropped are reported.
+// A chapter that answers 404 is retried once the rest of the book is done,
+// rather than trusted or aborted on. The site renders pages on demand, and a
+// cold page can fail to render under a crawl's request rate; that failure comes
+// back as a 404 and is served from cache for a while afterwards. Waiting out the
+// remaining chapters is usually enough for it to render, and costs no extra
+// waiting of its own.
+//
+// Anything still answering 404 after that fails the run. A chapter genuinely
+// absent and a chapter the site merely refused to render look identical from
+// here, so the run does not get to decide that a book is complete without it.
+// Every other failure fails the run immediately, as before.
 func (c *Crawler) Chapters(ctx context.Context, novel *Novel) ([]*Chapter, error) {
 	chapters := make([]*Chapter, len(novel.Chapters))
-	var missing []int
 
+	pending := make([]int, len(novel.Chapters))
+	for i := range pending {
+		pending[i] = i
+	}
+
+	pending, err := c.fetchChapters(ctx, chapters, novel.Chapters, pending)
+	if err != nil {
+		return nil, err
+	}
+	if len(pending) > 0 {
+		c.logf("retrying %d chapter(s) that answered 404: %s",
+			len(pending), formatNumbers(chapterNumbers(novel.Chapters, pending)))
+		if pending, err = c.fetchChapters(ctx, chapters, novel.Chapters, pending); err != nil {
+			return nil, err
+		}
+	}
+	if len(pending) > 0 {
+		return nil, fmt.Errorf("%d chapter(s) still answer 404 after a retry: %s; "+
+			"the site renders pages on demand and can fail under load, so re-running "+
+			"usually picks them up (cached chapters cost no requests)",
+			len(pending), formatNumbers(chapterNumbers(novel.Chapters, pending)))
+	}
+	return chapters, nil
+}
+
+// fetchChapters fetches the chapters at the given indexes into dst, returning
+// the indexes that answered 404.
+func (c *Crawler) fetchChapters(ctx context.Context, dst []*Chapter, refs []ChapterRef, idxs []int) ([]int, error) {
 	workers := c.Workers
 	if workers < 1 {
 		workers = 1
@@ -84,30 +115,31 @@ func (c *Crawler) Chapters(ctx context.Context, novel *Novel) ([]*Chapter, error
 	group.SetLimit(workers)
 
 	var mu sync.Mutex
+	var absent []int
 	done := 0
 
-	for i, ref := range novel.Chapters {
-		i, ref := i, ref
+	for _, i := range idxs {
+		i := i
 		group.Go(func() error {
-			page, err := c.page(groupCtx, ref.URL)
+			page, err := c.page(groupCtx, refs[i].URL)
 			if err != nil {
 				if errors.Is(err, ErrNotFound) {
 					mu.Lock()
-					missing = append(missing, ref.Number)
+					absent = append(absent, i)
 					mu.Unlock()
 					return nil
 				}
 				return err
 			}
-			chapter, err := ParseChapter(page, ref, c.Content)
+			chapter, err := ParseChapter(page, refs[i], c.Content)
 			if err != nil {
 				return err
 			}
-			chapters[i] = chapter
+			dst[i] = chapter
 
 			mu.Lock()
 			done++
-			c.logf("fetched %d/%d: %s (%d words)", done, len(novel.Chapters),
+			c.logf("fetched %d/%d: %s (%d words)", done, len(idxs),
 				chapter.Heading(), chapter.WordCount())
 			mu.Unlock()
 			return nil
@@ -117,25 +149,17 @@ func (c *Crawler) Chapters(ctx context.Context, novel *Novel) ([]*Chapter, error
 	if err := group.Wait(); err != nil {
 		return nil, err
 	}
+	sort.Ints(absent)
+	return absent, nil
+}
 
-	// Drop the gaps, keeping reading order.
-	found := chapters[:0]
-	for _, ch := range chapters {
-		if ch != nil {
-			found = append(found, ch)
-		}
+// chapterNumbers maps chapter indexes to the numbers the site gives them.
+func chapterNumbers(refs []ChapterRef, idxs []int) []int {
+	nums := make([]int, 0, len(idxs))
+	for _, i := range idxs {
+		nums = append(nums, refs[i].Number)
 	}
-	if len(missing) > 0 {
-		sort.Ints(missing)
-		c.logf("warning: skipped %d chapter(s) the site does not have: %s",
-			len(missing), formatNumbers(missing))
-	}
-	// Every chapter missing is not a book with gaps, it is a broken crawl —
-	// a renamed URL scheme would look exactly like this.
-	if len(found) == 0 {
-		return nil, fmt.Errorf("none of the %d chapters could be fetched", len(novel.Chapters))
-	}
-	return found, nil
+	return nums
 }
 
 // formatNumbers renders chapter numbers for a log line, abbreviating a long

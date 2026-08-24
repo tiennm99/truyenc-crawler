@@ -82,22 +82,13 @@ type Result struct {
 	SourceURL string
 	Chapters  int
 	Words     int
-
-	// Skipped counts chapters the site does not have, whose numbers are gaps
-	// in its own numbering. Non-zero means the book is complete as far as the
-	// site is concerned but its chapter numbers are not contiguous.
-	Skipped  int
-	FontName string // font path, or pdfout.BundledFontName
-	Page     pdfout.PageSize
+	FontName  string // font path, or pdfout.BundledFontName
+	Page      pdfout.PageSize
 }
 
 // Summary renders a one-line description of the exported book.
 func (r *Result) Summary() string {
-	s := fmt.Sprintf("%s — %d chapters, %d words", r.Title, r.Chapters, r.Words)
-	if r.Skipped > 0 {
-		s += fmt.Sprintf(" (%d chapter numbers the site does not have)", r.Skipped)
-	}
-	return s
+	return fmt.Sprintf("%s — %d chapters, %d words", r.Title, r.Chapters, r.Words)
 }
 
 // Export fetches the novel at req.NovelURL and writes it as a PDF, returning
@@ -131,7 +122,6 @@ func Export(ctx context.Context, req Request) (*Result, error) {
 		novel.Chapters = novel.Chapters[:req.Limit]
 	}
 
-	wanted := len(novel.Chapters)
 	chapters, err := crawler.Chapters(ctx, novel)
 	if err != nil {
 		return nil, err
@@ -169,7 +159,6 @@ func Export(ctx context.Context, req Request) (*Result, error) {
 		SourceURL: novel.URL,
 		Chapters:  len(chapters),
 		Words:     truyenc.TotalWords(chapters),
-		Skipped:   wanted - len(chapters),
 		FontName:  font.Name,
 		Page:      page,
 	}, nil

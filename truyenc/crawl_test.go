@@ -7,28 +7,47 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
-// chapterServer serves chapters 1..total, 404ing the numbers in absent, the way
-// the site does for a chapter withdrawn after publication.
-func chapterServer(t *testing.T, total int, absent ...int) (*httptest.Server, *Novel) {
+// chapterServer serves chapters 1..total. Numbers in failFirst answer 404 the
+// first time they are asked for and normally afterwards, which is how the site
+// behaves when a cold page fails to render and that failure is briefly cached.
+// Numbers in failAlways never answer.
+func chapterServer(t *testing.T, total int, failFirst, failAlways []int) *Novel {
 	t.Helper()
-	gone := make(map[int]bool, len(absent))
-	for _, n := range absent {
-		gone[n] = true
+
+	first := make(map[int]bool, len(failFirst))
+	for _, n := range failFirst {
+		first[n] = true
 	}
+	always := make(map[int]bool, len(failAlways))
+	for _, n := range failAlways {
+		always[n] = true
+	}
+
+	var mu sync.Mutex
+	seen := make(map[int]int)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/chuong-"))
-		if err != nil || n < 1 || n > total || gone[n] {
+		if err != nil || n < 1 || n > total || always[n] {
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		seen[n]++
+		attempts := seen[n]
+		mu.Unlock()
+		if first[n] && attempts == 1 {
 			http.NotFound(w, r)
 			return
 		}
 		fmt.Fprintf(w, `<html><head>
 		<script type="application/ld+json" id="chapter-jsonld">{"headline":"Chương %d"}</script>
 		</head><body><div class="reader-content">
-		<p>Đoạn văn của chương %d, viết ra để kiểm tra việc bỏ qua chương thiếu.</p>
+		<p>Đoạn văn của chương %d, viết ra để kiểm tra việc thử lại.</p>
 		</div></body></html>`, n, n)
 	}))
 	t.Cleanup(srv.Close)
@@ -39,17 +58,18 @@ func chapterServer(t *testing.T, total int, absent ...int) (*httptest.Server, *N
 			Number: n, URL: srv.URL + "/chuong-" + strconv.Itoa(n),
 		})
 	}
-	return srv, novel
+	return novel
 }
 
 func crawler() *Crawler {
 	return &Crawler{Client: NewClient(ClientOptions{}), Workers: 4}
 }
 
-// A chapter the site does not have is dropped, and the rest of the book still
-// comes back whole and in order.
-func TestChaptersSkipsAbsentChapters(t *testing.T) {
-	_, novel := chapterServer(t, 6, 4)
+// A 404 on this site is often the page failing to render, not the chapter being
+// absent, so it is retried after the rest of the book — and then the book is
+// whole and in order.
+func TestChaptersRetriesTransientNotFound(t *testing.T) {
+	novel := chapterServer(t, 6, []int{4}, nil)
 
 	var logged []string
 	c := crawler()
@@ -57,35 +77,40 @@ func TestChaptersSkipsAbsentChapters(t *testing.T) {
 
 	chapters, err := c.Chapters(context.Background(), novel)
 	if err != nil {
-		t.Fatalf("Chapters() error = %v, want the absent chapter skipped", err)
+		t.Fatalf("Chapters() error = %v, want the 404 retried and recovered", err)
 	}
-	if len(chapters) != 5 {
-		t.Fatalf("got %d chapters, want 5", len(chapters))
+	if len(chapters) != 6 {
+		t.Fatalf("got %d chapters, want 6", len(chapters))
 	}
-	want := []int{1, 2, 3, 5, 6}
-	for i, n := range want {
-		if chapters[i].Number != n {
-			t.Errorf("chapter %d: Number = %d, want %d", i, chapters[i].Number, n)
+	for i, ch := range chapters {
+		if ch == nil {
+			t.Fatalf("chapter at index %d is missing", i)
+		}
+		if ch.Number != i+1 {
+			t.Errorf("index %d: Number = %d, want %d", i, ch.Number, i+1)
 		}
 	}
-	// The gap has to be reported, or a book with holes looks complete.
-	if !strings.Contains(strings.Join(logged, "\n"), "skipped 1 chapter(s)") {
-		t.Errorf("no warning logged about the skipped chapter; got %v", logged)
+	if !strings.Contains(strings.Join(logged, "\n"), "retrying 1 chapter(s)") {
+		t.Errorf("no retry logged; got %v", logged)
 	}
 }
 
-// Every chapter missing is a broken crawl, not a book of gaps: a renamed URL
-// scheme would look exactly like this.
-func TestChaptersFailsWhenEveryChapterIsAbsent(t *testing.T) {
-	_, novel := chapterServer(t, 3, 1, 2, 3)
+// A 404 that outlasts the retry is not evidence the book ends there, so the run
+// fails and names the chapter rather than exporting a book with a hole.
+func TestChaptersFailsWhenNotFoundPersists(t *testing.T) {
+	novel := chapterServer(t, 5, nil, []int{3})
 
-	if _, err := crawler().Chapters(context.Background(), novel); err == nil {
-		t.Error("Chapters() = nil error, want a failure when nothing could be fetched")
+	_, err := crawler().Chapters(context.Background(), novel)
+	if err == nil {
+		t.Fatal("Chapters() = nil error, want a failure when a 404 persists")
+	}
+	if !strings.Contains(err.Error(), "3") {
+		t.Errorf("error = %v, want it to name chapter 3", err)
 	}
 }
 
-// A refusal that is not a 404 still fails the run; skipping it would silently
-// truncate the book.
+// A refusal that is not a 404 fails the run at once; it is not a candidate for
+// retrying and skipping it would silently truncate the book.
 func TestChaptersFailsOnNonNotFoundErrors(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "chuong-2") {

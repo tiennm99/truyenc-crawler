@@ -54,7 +54,7 @@ The PDF is named after the novel unless you pass `-out`.
 ## How it works
 
 1. Fetch the novel page and read its title and highest chapter number from the page's JSON-LD.
-2. Build every chapter URL up to that number, skipping the ones the site does not have.
+2. Build every chapter URL up to that number.
 3. Fetch the chapters concurrently, taking each one's title and body from its own page.
 4. Render one PDF, each chapter starting on a new page.
 
@@ -67,20 +67,29 @@ anchors for a two-thousand-chapter book — so collecting links yields almost no
 What the HTML does carry is schema.org JSON-LD, and that is where the useful facts are: a
 `book-jsonld` block naming the novel and reporting `numberOfPages`.
 
-Chapter URLs are `/truyen/<slug>/chuong-<n>`, and `numberOfPages` is the **highest chapter
-number** rather than a count of chapters. So the whole book is addressable from one request:
-walk `n` from 1 to that number.
+Chapter URLs are `/truyen/<slug>/chuong-<n>` for every `n` from 1 to `numberOfPages`, which is
+the highest chapter number. So the whole book is addressable from one request. Past the end
+the URLs stop resolving: `chuong-2097` answers, `chuong-2098` does not.
 
-The numbering has occasional holes. A chapter withdrawn after publication leaves its number
-answering `404` forever — `chuong-1608` of the novel above is one, sitting between two
-chapters that both load fine — and the site never repairs the gap, so the preceding chapter's
-own "next" link still points at the missing number.
+### A 404 does not mean the chapter is gone
 
-A `404` on a chapter is therefore treated as a fact about the book, not a failure: that number
-is skipped, and the skipped numbers are named in a warning and counted in the summary. Every
-other failure still aborts the run, so a blocked address or a changed page shape cannot
-quietly truncate a book. If *every* number is absent the run fails too, since a renamed URL
-scheme would otherwise look like a book of pure gaps.
+Pages are rendered on demand. A chapter that has never been rendered can fail to render under
+a crawl's request rate, and that failure comes back as a `404` which is then served from cache
+for a while — long enough to look permanent. `chuong-1608` of the novel above did exactly
+that: `404` across more than twenty minutes of probing, then a normal page, carrying a
+`last-modified` timestamp seconds old.
+
+So a `404` is not trusted. It is retried once the rest of the book is done, by which point
+minutes have passed and the page normally renders. Anything still answering `404` after that
+fails the run and is named in the error: a chapter genuinely absent and a chapter the site
+merely refused to render are indistinguishable from here, so the crawler does not get to
+decide a book is complete without it. Re-running picks them up, and chapters already cached
+cost no requests.
+
+Every other failure fails the run immediately.
+
+Because these 404s are provoked by request rate, a run that trips them repeatedly will trip
+them less with a lower `-workers` or a longer `-delay`.
 
 If the JSON-LD block is ever missing, the crawler falls back to the chapter links the page
 does carry, which yields a short book rather than no book.
@@ -127,8 +136,8 @@ go test ./...
 Tests run against synthetic fixtures — no network access, and nothing from the real site. The
 fixture site is shaped like truyenc.net: a landing page that states its highest chapter number
 while linking only two chapters, and chapter pages with a `.reader-content` body, a JSON-LD
-title that the body then repeats, and chrome that must not reach the PDF. It can also be given
-missing chapter numbers, to cover the gaps the real site has.
+title that the body then repeats, and chrome that must not reach the PDF. Chapter numbers can
+also be made to answer 404 once, or always, to cover both halves of the retry behaviour.
 
 The fixtures encode the site's shape as observed, so treat the first real run as the actual
 test: use `-limit 3` and read the PDF before fetching a whole book.

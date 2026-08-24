@@ -45,8 +45,8 @@ func fixtureSite(t *testing.T, chapters int, absent ...int) *httptest.Server {
 	})
 	mux.HandleFunc("/truyen/vi-du/", func(w http.ResponseWriter, r *http.Request) {
 		n, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/truyen/vi-du/chuong-"))
-		// A number the site does not have answers 404 forever, exactly as a
-		// chapter withdrawn after publication does.
+		// A number in gone answers 404 every time, standing in for a page the
+		// site never manages to render.
 		if err != nil || n < 1 || n > chapters || gone[n] {
 			http.NotFound(w, r)
 			return
@@ -185,42 +185,23 @@ func TestExportCachesPages(t *testing.T) {
 	}
 }
 
-// The site's chapter numbering has holes. A number it does not have is skipped
-// and counted rather than failing the export, which would otherwise make a full
-// book impossible to fetch.
-func TestExportSkipsChaptersTheSiteDoesNotHave(t *testing.T) {
+// A 404 can be the site failing to render rather than a chapter that is gone,
+// so one that outlasts the retry fails the export instead of quietly producing a
+// book with a hole in it.
+func TestExportFailsOnPersistentNotFound(t *testing.T) {
 	srv := fixtureSite(t, 5, 3)
 
-	result, err := Export(context.Background(), Request{
+	_, err := Export(context.Background(), Request{
 		NovelURL: srv.URL + "/truyen/vi-du",
 		OutDir:   t.TempDir(),
 		NoDelay:  true,
 		NoCache:  true,
 	})
-	if err != nil {
-		t.Fatalf("Export() error = %v, want the missing chapter skipped", err)
+	if err == nil {
+		t.Fatal("Export() = nil error, want a failure when a chapter keeps answering 404")
 	}
-	if result.Chapters != 4 {
-		t.Errorf("Chapters = %d, want 4", result.Chapters)
-	}
-	if result.Skipped != 1 {
-		t.Errorf("Skipped = %d, want 1", result.Skipped)
-	}
-	if !strings.Contains(result.Summary(), "1 chapter numbers the site does not have") {
-		t.Errorf("Summary() = %q, want it to mention the gap", result.Summary())
-	}
-}
-
-// A book whose every number is absent is a broken crawl, not a book of gaps.
-func TestExportFailsWhenEveryChapterIsAbsent(t *testing.T) {
-	srv := fixtureSite(t, 3, 1, 2, 3)
-
-	if _, err := Export(context.Background(), Request{
-		NovelURL: srv.URL + "/truyen/vi-du",
-		OutDir:   t.TempDir(),
-		NoDelay:  true,
-		NoCache:  true,
-	}); err == nil {
-		t.Error("Export() = nil error, want a failure when no chapter could be fetched")
+	// The message has to name the chapter, or there is nothing to act on.
+	if !strings.Contains(err.Error(), "3") {
+		t.Errorf("error = %v, want it to name chapter 3", err)
 	}
 }

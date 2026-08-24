@@ -22,13 +22,15 @@ const DefaultUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 // maxPageSize caps how much of a response is buffered.
 const maxPageSize = 8 << 20
 
-// ErrNotFound reports that a page does not exist.
+// ErrNotFound reports that the site answered 404.
 //
-// The site's chapter numbering has holes: a chapter withdrawn after publication
-// leaves its number unused, and even the neighbouring chapter's own "next" link
-// still points at it. A 404 on one chapter is therefore a fact about the book
-// rather than a failed crawl, and callers need to tell it apart from every other
-// failure.
+// On this site that does not reliably mean the page is absent. Pages are
+// rendered on demand, and a cold one can fail to render under the request rate
+// of a crawl; the failure comes back as a 404 and is then served from cache for
+// a while. A chapter that 404s during a run can answer normally later.
+//
+// Callers therefore need to tell a 404 apart from every other failure, so they
+// can come back to it rather than either trusting it or aborting.
 var ErrNotFound = errors.New("not found")
 
 // statusError reports an unexpected HTTP status so Get can decide whether
