@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tiennm99dev/truyenc-crawler/pdfout"
-	"github.com/tiennm99dev/truyenc-crawler/truyenc"
+	"github.com/tiennm99/truyenc-crawler/pdfout"
+	"github.com/tiennm99/truyenc-crawler/truyenc"
 )
 
 // Defaults for every tunable field of Request. Exported so a caller's own

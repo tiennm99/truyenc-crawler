@@ -1,4 +1,4 @@
-module github.com/tiennm99dev/truyenc-crawler
+module github.com/tiennm99/truyenc-crawler
 
 go 1.26.4
 

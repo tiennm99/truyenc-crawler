@@ -12,8 +12,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/tiennm99dev/truyenc-crawler/export"
-	"github.com/tiennm99dev/truyenc-crawler/pdfout"
+	"github.com/tiennm99/truyenc-crawler/export"
+	"github.com/tiennm99/truyenc-crawler/pdfout"
 )
 
 func main() {

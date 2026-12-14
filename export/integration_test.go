@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tiennm99dev/truyenc-crawler/truyenc"
+	"github.com/tiennm99/truyenc-crawler/truyenc"
 )
 
 // fixtureSite serves a small novel laid out the way truyenc.net is: a landing
